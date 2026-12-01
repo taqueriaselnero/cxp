@@ -431,7 +431,7 @@
         <input type="password" id="loginPin" autocomplete="current-password" required>
       </div>
       <button type="submit" class="btn btn-primary" id="loginBtn">Iniciar sesión</button>
-      <p class="footNote">v9.7 · Datos seguros en Supabase</p>
+      <p class="footNote">v9.8 · Datos seguros en Supabase</p>
     </form>
   </div>
 
@@ -1891,6 +1891,7 @@ function bannerFiltrosCxp(lista) {
 
 // v8.2: validación de gastos (solo administrador; el servidor lo vuelve a comprobar).
 let __lotePorValidar = [];
+let __cxpValidar = false;   // v9.8: "Guardar y validar" en el formulario del gasto (solo administrador)
 function confirmarValidarGasto(id) {
   const c = state.cxp.find(x => String(x.id) === String(id));
   if (!c) { toast('No se encontró ese gasto.', 'error'); return; }
@@ -2271,6 +2272,7 @@ function actualizarCuentasDestinoCxp() {
   const provId = document.getElementById('cxp_proveedor_id').value;
   const sel = document.getElementById('cxp_cuenta_destino_id');
   if (sel) sel.innerHTML = opcionesCuentasDestino(provId, '');
+  actualizarTipoHintCxp();
 }
 
 // Al elegir una cuenta destino, muestra el "Cliente" guardado en esa cuenta. La referencia de pago ya no se captura en
@@ -2395,6 +2397,8 @@ function formCxp(id) {
   // ya hace upsert por id, así que un reintento con el mismo id simplemente sobreescribe el
   // mismo registro en vez de crear uno nuevo.
   const idEstable = id || ('cxp_' + Date.now() + '_' + Math.random().toString(36).slice(2,7));
+  __cxpValidar = false;
+  const puedeValidar = can(['admin']) && !!c && gastoPorValidar(c);
   openModal(`
     <h2>${c ? 'Editar' : 'Nueva'} Cuenta por Pagar</h2>
     <form id="cxpForm" onsubmit="return guardarCxp(event, '${idEstable}')">
@@ -2406,7 +2410,7 @@ function formCxp(id) {
         <div class="field full"><label>Concepto</label><input id="cxp_concepto" value="${esc(c?.concepto||'')}" required></div>
         <div class="field"><label>Monto</label><input type="number" step="0.01" id="cxp_monto" value="${c?.monto||''}" required></div>
         <div class="field"><label>Sucursal</label>${campoSucursal('cxp_sucursal', c?.sucursal)}</div>
-        ${can(['admin']) ? `<div class="field"><label>Tipo de gasto</label>${campoTipo('cxp_tipo', c?.tipo_gasto, 'Según el proveedor')}</div>` : ''}
+        ${can(['admin']) ? `<div class="field"><label>Tipo de gasto <span style="color:var(--danger,#dc2626)">*</span></label>${campoTipo('cxp_tipo', c?.tipo_gasto, 'Según el proveedor')}<div id="cxp_tipo_hint" style="font-size:11.5px;margin-top:4px"></div></div>` : ''}
         <div class="field"><label>Fecha factura</label><input type="date" id="cxp_fecha_factura" value="${esc(c?.fecha_factura||'')}"></div>
         <div class="field"><label>Fecha vencimiento</label><input type="date" id="cxp_fecha_vencimiento" value="${esc(c?.fecha_vencimiento||'')}" required></div>
         <div class="field"><label>Folio</label><input id="cxp_folio" value="${esc(c?.folio||'')}"></div>
@@ -2424,19 +2428,46 @@ function formCxp(id) {
       </div>
       <div class="modalActions">
         <button type="button" class="btn btn-ghost" onclick="closeModal()">Cancelar</button>
-        <button type="submit" class="btn btn-primary">Guardar</button>
+        <button type="submit" class="btn btn-primary" onclick="__cxpValidar=false">Guardar</button>
+        ${puedeValidar ? `<button type="button" class="btn btn-ok" onclick="__cxpValidar=true; document.getElementById('cxpForm').requestSubmit()">Guardar y validar</button>` : ''}
       </div>
     </form>
   `);
   activarPegadoAdjunto('cxpEvidencia');
+  document.getElementById('cxp_tipo')?.addEventListener('change', actualizarTipoHintCxp);
+  actualizarTipoHintCxp();
+}
+
+// v9.8: el tipo de gasto es obligatorio. Vale el que se elija en el gasto o, si no se elige, el de su proveedor.
+function tipoEfectivoCxpForm() {
+  const sel = document.getElementById('cxp_tipo');
+  if (sel && sel.value && sel.value !== '-') return normTipoTxt(sel.value);
+  const p = state.proveedores.find(x => String(x.id) === String(document.getElementById('cxp_proveedor_id')?.value));
+  return p ? normTipoTxt(p.tipo_gasto) : '';
+}
+function actualizarTipoHintCxp() {
+  const hint = document.getElementById('cxp_tipo_hint'), sel = document.getElementById('cxp_tipo');
+  if (!hint || !sel) return;
+  if (sel.value && sel.value !== '-') { hint.textContent = ''; return; }
+  const p = state.proveedores.find(x => String(x.id) === String(document.getElementById('cxp_proveedor_id')?.value));
+  const t = p ? normTipoTxt(p.tipo_gasto) : '';
+  if (!p) { hint.style.color = 'var(--muted)'; hint.textContent = 'Elige un proveedor o un tipo.'; }
+  else if (t) { hint.style.color = 'var(--muted)'; hint.textContent = 'Se usará el tipo del proveedor: ' + t + '.'; }
+  else { hint.style.color = 'var(--danger,#dc2626)'; hint.textContent = 'Este proveedor no tiene tipo: elige uno aquí.'; }
 }
 
 async function guardarCxp(ev, id) {
   ev.preventDefault();
+  const validar = __cxpValidar; __cxpValidar = false;
   // el <select> nativo validaba "requerido" solo; el combobox de búsqueda usa un input oculto,
   // que el navegador no puede marcar como inválido de forma visible — se valida aquí a mano.
   const proveedorIdCxp = document.getElementById('cxp_proveedor_id').value;
   if (!proveedorIdCxp) { toast('Elige un proveedor de la lista antes de guardar.', 'error'); return false; }
+  if (!tipoEfectivoCxpForm()) {
+    toast(can(['admin']) ? 'Elige el tipo de gasto (o asígnalo al proveedor) antes de guardar.' : 'Este proveedor no tiene tipo de gasto asignado: avisa al administrador.', 'error');
+    document.getElementById('cxp_tipo')?.focus();
+    return false;
+  }
   const fFactura = document.getElementById('cxp_fecha_factura').value;
   if (!await confirmarFechas([
     { tipo: 'factura', id: 'cxp_fecha_factura', valor: fFactura },
@@ -2451,7 +2482,7 @@ async function guardarCxp(ev, id) {
   const provNom = (state.proveedores.find(p => String(p.id) === String(proveedorIdCxp)) || {}).nombre || '';
   const montoTxt = Number(document.getElementById('cxp_monto').value);
   if (!await avisoAccion({
-    titulo: '¿Estás seguro de que deseas grabar este gasto?',
+    titulo: validar ? '¿Estás seguro de que deseas grabar y validar este gasto?' : '¿Estás seguro de que deseas grabar este gasto?',
     datos: [['Proveedor', provNom], ['Monto', isNaN(montoTxt) ? '' : '$' + montoTxt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })], ['Folio', document.getElementById('cxp_folio').value.trim().toUpperCase() || '— sin folio —'], ['Vencimiento', fmtDMA(document.getElementById('cxp_fecha_vencimiento').value)]],
     pregunta: 'Elige “Editar” para corregir o “Confirmar” para grabarlo.', okTxt: 'Confirmar', foco: 'cxp_concepto' })) return false;
   const desbloquear = bloquearFormulario(ev.target, 'Guardando…');
@@ -2479,10 +2510,16 @@ async function guardarCxp(ev, id) {
     // v6.10: si este guardado trae una foto nueva, Code.gs la sube a Drive antes de escribir la
     // fila — dale más margen de timeout que a un guardado normal (ver API_TIMEOUT_MS_ADJUNTO).
     const res = await api('save', { entity: 'cxp', record }, record.evidencia_b64 ? { timeoutMs: API_TIMEOUT_MS_ADJUNTO } : undefined);
+    // v9.8: "Guardar y validar" valida solo el gasto; si su proveedor sigue por validar, se queda así (se valida en Proveedores).
+    let errValidar = '';
+    if (validar) { try { await api('validarGasto', { ids: [id], incluirProveedores: false }); } catch (e) { errValidar = e.message; } }
     await loadData();
     closeModal(); showLoading(false);
     const guardadaCxp = state.cxp.find(x => String(x.id) === String(id));
-    toast('CxP guardada correctamente.' + (gastoPorValidar(guardadaCxp) ? ' Queda por validar por el administrador.' : ''), 'ok');
+    const provSigue = validar && !errValidar && state.proveedores.some(p => String(p.id) === String(proveedorIdCxp) && provPorValidar(p));
+    toast(errValidar ? 'CxP guardada, pero no se pudo validar: ' + errValidar
+      : validar ? 'Gasto guardado y validado.' + (provSigue ? ' Su proveedor sigue por validar.' : '')
+      : 'CxP guardada correctamente.' + (gastoPorValidar(guardadaCxp) ? ' Queda por validar por el administrador.' : ''), errValidar ? 'warning' : 'ok');
     if (res.warning) toast(res.warning, 'warning');
     renderCxp();
   } catch (err) { showLoading(false); desbloquear(); toast(err.message, 'error'); }
@@ -3134,7 +3171,7 @@ function formProveedor(id, opts) {
       <div class="modalActions">
         <button type="button" class="btn btn-ghost" onclick="cerrarFormProv()">Cancelar</button>
         ${esAdmin && pend ? `<button type="button" class="btn btn-ok" onclick="__pvValidar=true; document.getElementById('pvForm').requestSubmit()">Guardar y validar</button>` : ''}
-        <button type="submit" class="btn btn-primary">Guardar</button>
+        <button type="submit" class="btn btn-primary" onclick="__pvValidar=false">Guardar</button>
       </div>
     </form>`;
   if (__pvDesdeGasto) {
